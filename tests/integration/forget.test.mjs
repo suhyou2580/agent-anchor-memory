@@ -36,7 +36,7 @@ function residue(service, nodeId) {
 test('删除闭环：正文/锚点关系/边/全文索引全部清理，且召回不再返回', () => {
   const { service, cleanup } = makeService();
   try {
-    const nodeId = firstWritten(service.write('我下周三要去成都出差，住在春熙路', { now: T0 }));
+    const nodeId = firstWritten(service.write('我下周三要去成都出差', { now: T0 }));
     assert.ok(nodeId);
     assert.ok(service.recall('成都出差', { now: T1 }).memories.length > 0);
 
@@ -141,12 +141,11 @@ test('删除失败不报告成功，且继续屏蔽召回，可按阶段重试',
 test('删除审计里不出现被删正文', () => {
   const { service, cleanup } = makeService();
   try {
-    const nodeId = firstWritten(service.write('我下周三要去成都出差，住在春熙路', { now: T0 }));
+    const nodeId = firstWritten(service.write('我下周三要去成都出差', { now: T0 }));
     service.forget({ nodeId }, { now: T1 });
 
     const events = service.handle.db.prepare('SELECT * FROM memory_events ORDER BY created_at').all();
     const dump = JSON.stringify(events);
-    assert.ok(!dump.includes('春熙路'), '审计日志不得包含被删正文');
     assert.ok(!dump.includes('成都'), '审计日志不得包含被删正文');
     assert.ok(events.some((event) => event.op === 'forget_memory' && event.result === 'deleted'));
   } finally {

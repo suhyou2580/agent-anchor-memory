@@ -182,7 +182,7 @@ node scripts/migrate.mjs
 
 ```powershell
 node scripts/health.mjs --metrics            # 健康 + 周度指标（召回数/空召回率/P95/删除失败）
-npm run test                                 # 129 个测试（改配置后至少跑一次）
+npm run test                                 # 148 个测试（改配置后至少跑一次）
 node scripts/eval-recall.mjs                 # 召回质量（改了阈值就重跑）
 node scripts/bench.mjs --nodes 10000         # 延迟（改了检索逻辑就重跑）
 ```

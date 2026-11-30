@@ -21,7 +21,6 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxHops: 1,
     memoryContextBudgetRatio: 0.12,
     maxMemoryTokens: 2000,
-    allowEmptyResult: true,
     // 低于此相关度不注入（宁可空召回，也不塞旧内容）。
     minRelevance: 0.12,
     // 相对下限：低于"最高分候选 × 此比例"的候选不注入，用于削掉同批候选里的弱尾巴。
@@ -31,7 +30,6 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxPerTopic: 2,
     // 候选池上限，防止 FTS 命中过多时退化为全表扫描。
     candidateLimit: 200,
-    vectorSearchEnabled: false,
   },
   confidence: {
     activeWriteThreshold: 0.8,
@@ -45,7 +43,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   },
   retention: {
     minimumNonDeletedRecallDays: 200,
-    coreAutoPhysicalDelete: false,
   },
   lifecycle: {
     dailyEnabled: true,
@@ -59,7 +56,6 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxCanonicalChars: 400,
     maxSummaryChars: 160,
     maxPayloadBytes: 2048,
-    minRuleConfidence: 0.5,
   },
   adapter: {
     // 自动注入（计划书 Mode A）。关闭则只剩工具调用模式（Mode B）。
@@ -157,12 +153,10 @@ export function validateConfig(raw = {}) {
     maxHops: num(r.maxHops, 'recall.maxHops', { min: 0, max: 1, integer: true }),
     memoryContextBudgetRatio: num(r.memoryContextBudgetRatio, 'recall.memoryContextBudgetRatio', { min: 0.01, max: 0.5 }),
     maxMemoryTokens: num(r.maxMemoryTokens, 'recall.maxMemoryTokens', { min: 64, max: 32000, integer: true }),
-    allowEmptyResult: bool(r.allowEmptyResult, 'recall.allowEmptyResult'),
     minRelevance: num(r.minRelevance, 'recall.minRelevance', { min: 0, max: 1 }),
     relativeFloor: num(r.relativeFloor, 'recall.relativeFloor', { min: 0, max: 1 }),
     maxPerTopic: num(r.maxPerTopic, 'recall.maxPerTopic', { min: 1, max: 16, integer: true }),
     candidateLimit: num(r.candidateLimit, 'recall.candidateLimit', { min: 10, max: 5000, integer: true }),
-    vectorSearchEnabled: bool(r.vectorSearchEnabled, 'recall.vectorSearchEnabled'),
   };
 
   const c = assertPlainObject(merged.confidence, 'confidence');
@@ -191,7 +185,6 @@ export function validateConfig(raw = {}) {
       max: 36500,
       integer: true,
     }),
-    coreAutoPhysicalDelete: bool(ret.coreAutoPhysicalDelete, 'retention.coreAutoPhysicalDelete'),
   };
 
   const l = assertPlainObject(merged.lifecycle, 'lifecycle');
@@ -217,7 +210,6 @@ export function validateConfig(raw = {}) {
     maxCanonicalChars: num(e.maxCanonicalChars, 'extract.maxCanonicalChars', { min: 32, max: 4000, integer: true }),
     maxSummaryChars: num(e.maxSummaryChars, 'extract.maxSummaryChars', { min: 16, max: 1000, integer: true }),
     maxPayloadBytes: num(e.maxPayloadBytes, 'extract.maxPayloadBytes', { min: 128, max: 32768, integer: true }),
-    minRuleConfidence: num(e.minRuleConfidence, 'extract.minRuleConfidence', { min: 0, max: 1 }),
   };
 
   const a = assertPlainObject(merged.adapter, 'adapter');

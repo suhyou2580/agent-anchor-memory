@@ -14,7 +14,6 @@ test('默认配置通过校验且关键默认值符合计划书', () => {
   assert.equal(cfg.confidence.activeWriteThreshold, 0.8);
   assert.equal(cfg.confidence.pendingThreshold, 0.5);
   assert.equal(cfg.retention.minimumNonDeletedRecallDays, 200);
-  assert.equal(cfg.retention.coreAutoPhysicalDelete, false);
   assert.equal(cfg.privacy.storeRawMessages, false);
   assert.equal(cfg.strength.core.tauDays, 365);
   assert.equal(cfg.strength.edge.alpha, 1.8);
@@ -26,7 +25,7 @@ test('预算比例越界、类型错误、枚举错误都会被拒绝', () => {
   assert.throws(() => validateConfig({ recall: { topK: 0 } }), /topK/);
   assert.throws(() => validateConfig({ recall: { topK: 'x' } }), /topK/);
   assert.throws(() => validateConfig({ storage: 'postgres' }), /storage/);
-  assert.throws(() => validateConfig({ recall: { vectorSearchEnabled: 'yes' } }), /vectorSearchEnabled/);
+  assert.throws(() => validateConfig({ recall: { minRelevance: 'high' } }), /minRelevance/);
   assert.throws(() => validateConfig({ confidence: { pendingThreshold: 0.9, activeWriteThreshold: 0.5 } }), /pendingThreshold/);
 });
 

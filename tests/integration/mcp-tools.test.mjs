@@ -24,6 +24,12 @@ test('工具清单覆盖计划书要求的接口', () => {
   }
 });
 
+test('memory_recall 暴露 include_sensitive（敏感记忆默认不召回）', () => {
+  const spec = memoryToolSpecs.find((item) => item.name === 'memory_recall');
+  assert.ok(spec.inputSchema.properties.include_sensitive, '必须能显式要求召回敏感记忆');
+  assert.ok(spec.inputSchema.properties.include_sensitive.description.includes('敏感'));
+});
+
 test('memory_remember + memory_recall 往返', () => {
   const { service, cleanup } = makeService();
   try {

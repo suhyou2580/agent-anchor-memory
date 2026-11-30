@@ -241,6 +241,7 @@ export function cleanupCandidates(handle, cfg, ownerScope, { now = new Date(), l
  */
 export function runDaily(handle, cfg, ownerScope, { now = new Date(), holder = newRunId() } = {}) {
   const iso = now.toISOString();
+  if (!cfg.lifecycle.dailyEnabled) return { ok: false, skipped: true, reason: 'disabled' };
   const lockName = `daily:${ownerScope}`;
   if (!repo.acquireLock(handle, lockName, holder, { now: iso, ttlMs: 10 * 60 * 1000 })) {
     return { ok: false, skipped: true, reason: 'locked' };

@@ -59,6 +59,10 @@ export const memoryToolSpecs = [
         query: { type: 'string', description: '当前问题或话题关键词' },
         scope: { type: 'string' },
         include_historical: { type: 'boolean', description: '是否包含已被纠正/取消/过期的历史记忆' },
+        include_sensitive: {
+          type: 'boolean',
+          description: '是否包含敏感类别记忆（住址/健康/财务，默认不召回）。仅当主人明确要查这类内容时传 true',
+        },
         max_tokens: { type: 'number', description: '本次注入的记忆预算（token）' },
       },
       required: ['query'],
@@ -184,6 +188,7 @@ export function invokeMemoryTool(toolName, args = {}, service = null) {
       const result = svc.recall(String(a.query), {
         scope,
         includeHistorical: a.include_historical === true,
+        includeSensitive: a.include_sensitive === true,
         budgetTokens: Number.isFinite(a.max_tokens) ? Number(a.max_tokens) : undefined,
       });
       if (!result.ok) return fail(result.error ?? 'recall_failed', '检索失败', { message: result.message });

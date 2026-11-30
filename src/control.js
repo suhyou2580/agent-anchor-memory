@@ -7,6 +7,7 @@
  */
 
 import * as repo from './repository.js';
+import * as writer from './writer.js';
 import { transaction } from './db.js';
 import { newNodeId, fingerprint, RECALLABLE_STATES } from './models.js';
 import { extractCandidates, extractAnchorTokens } from './extractor.js';
@@ -53,7 +54,7 @@ export function rememberMemory(handle, cfg, ownerScope, input) {
   const text = String(input.text ?? '').trim();
   if (text.length === 0) return { ok: false, error: 'empty_text' };
 
-  const { candidates, rejected } = extractCandidates(text, { now, sourceType: 'user_explicit' });
+  const { candidates, rejected } = extractCandidates(text, { now, sourceType: 'user_explicit', limits: cfg.extract });
   if (candidates.length === 0) {
     return { ok: false, error: 'not_parsable', rejected };
   }
@@ -71,22 +72,7 @@ export function rememberMemory(handle, cfg, ownerScope, input) {
 
 /** 强制写入（跳过置信度路由，但仍走隐私闸门与结构校验）。 */
 function writeForced(handle, cfg, ownerScope, candidate, iso) {
-  const { writeCandidate } = requireWriter();
-  return writeCandidate(handle, cfg, ownerScope, { ...candidate, requestedState: 'active' }, { now: new Date(iso) });
-}
-
-// writer 与 control 互相引用会形成环；用一个惰性取用的桥，保持模块加载顺序无关。
-let writerModule = null;
-function requireWriter() {
-  if (!writerModule) {
-    throw new Error('writer 模块尚未注入：请通过 service 初始化（control.initControl(writer)）');
-  }
-  return writerModule;
-}
-
-/** 由 service 在启动时注入 writer，避免 ESM 循环依赖。 */
-export function initControl(writer) {
-  writerModule = writer;
+  return writer.writeCandidate(handle, cfg, ownerScope, { ...candidate, requestedState: 'active' }, { now: new Date(iso) });
 }
 
 // ── 忘掉 ────────────────────────────────────────────────────────────────────
@@ -257,7 +243,7 @@ export function correctMemory(handle, cfg, ownerScope, { nodeId, text, now = new
   const newText = String(text ?? '').trim();
   if (newText.length === 0) return { ok: false, error: 'empty_text' };
 
-  const { candidates, rejected } = extractCandidates(newText, { now, sourceType: 'user_explicit' });
+  const { candidates, rejected } = extractCandidates(newText, { now, sourceType: 'user_explicit', limits: cfg.extract });
   const base = candidates[0];
   const newId = newNodeId();
   const parsed = base?.payload ?? {};

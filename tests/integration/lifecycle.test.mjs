@@ -180,3 +180,29 @@ test('周度指标可产出（无数据时返回 null 而不是编造 0）', () 
     cleanup();
   }
 });
+
+test('lifecycle.dailyEnabled=false 时每日维护直接跳过，且不写运行记录', () => {
+  const { service, cleanup } = makeService({ lifecycle: { dailyEnabled: false } });
+  try {
+    const daily = service.daily({ now: BASE });
+    assert.equal(daily.ok, false);
+    assert.equal(daily.skipped, true);
+    assert.equal(daily.reason, 'disabled');
+    const runs = service.handle.db.prepare('SELECT COUNT(*) AS c FROM maintenance_runs').get();
+    assert.equal(runs.c, 0, '跳过时不得伪造一次运行记录');
+  } finally {
+    cleanup();
+  }
+});
+
+test('lifecycle.weeklyMetricsEnabled=false 时周指标被禁用（不再静默返回数据）', () => {
+  const { service, cleanup } = makeService({ lifecycle: { weeklyMetricsEnabled: false } });
+  try {
+    const weekly = service.weekly({ days: 7 });
+    assert.equal(weekly.ok, false);
+    assert.equal(weekly.skipped, true);
+    assert.equal(weekly.reason, 'disabled');
+  } finally {
+    cleanup();
+  }
+});

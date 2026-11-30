@@ -58,8 +58,12 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
   }
 
   // ── 置信度路由（计划书 §7.2）──
+  // 不变量：agent_generated（Agent 自己的观察/推断）**永远不自动成为已确认事实**，
+  // 最高只到 pending_confirm —— 即使文本以"记住"开头、即使置信度是 1.0。
   let state;
   if (candidate.requestedState === 'active') state = 'active';
+  else if (candidate.requestedState === 'pending') state = 'pending_confirm';
+  else if (candidate.sourceType === 'agent_generated') state = 'pending_confirm';
   else if (candidate.confidence >= cfg.confidence.activeWriteThreshold) state = 'active';
   else if (candidate.confidence >= cfg.confidence.pendingThreshold) state = 'pending_confirm';
   else {
@@ -251,6 +255,7 @@ export function writeText(handle, cfg, ownerScope, rawText, options = {}) {
     now,
     sourceType: options.sourceType ?? 'user_explicit',
     sourceRef: options.sourceRef ?? null,
+    limits: cfg.extract,
   });
 
   // 只对"值得追溯"的拒绝留审计（凭据类 / 超长）；普通闲聊不算事件，

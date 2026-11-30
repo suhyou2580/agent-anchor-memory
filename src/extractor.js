@@ -136,6 +136,14 @@ export function extractAnchorTokens(text, { limit = 10 } = {}) {
 const isQuestion = (text) => /[?？]\s*$/.test(text) || /^(吗|是不是|要不要|有没有|能不能)/.test(text);
 
 /**
+ * 来源可信度对「抽取置信度」的封顶。
+ * 这两个常量是硬约束：Agent 自己生成的内容永远低于 pending 阈值的一半，
+ * user_inferred（Agent 的推断）低于 active 阈值 —— 见 README §2。
+ */
+const AGENT_CONFIDENCE_CAP = 0.49;
+const INFERRED_CONFIDENCE_CAP = 0.75;
+
+/**
  * 带日期的计划/任务在计划日之后留出的宽限天数。
  * 为什么需要：计划书 §9.3 要求时间限定记忆在过期后退出"当前状态"查询，
  * 但"10 月 28 日去成都"在 10 月 29 日当天仍可能被问到，所以留 2 天宽限。
@@ -216,25 +224,38 @@ export function extractCandidates(rawText, options = {}) {
   const hasTaskShape = /(?:待办|要做|得去做|需要完成|提醒我)/.test(text);
   const hasFactShape = /(?:我是|我叫|我住|我在|我养了|我有个|我有只|我的名字|我的生日|今年\d+岁|我读|我上班)/.test(text);
 
-  const base = { now, sourceRef: options.sourceRef ?? null, sourceType, sensitivity: sensitivity.sensitivity };
+  const base = {
+    now,
+    sourceRef: options.sourceRef ?? null,
+    sourceType,
+    sensitivity: sensitivity.sensitivity,
+    // 长度/字节上限由调用方（writer / control）从配置传入，避免这里再写死一份。
+    limits: options.limits ?? {},
+  };
 
   if (rememberDirective) {
     // 显式"记住"优先于自动阈值，但仍要做结构校验与安全检查。
+    // 注意：它只保证「内容一定被记下来」，**不改变来源可信度** ——
+    // Agent 自己生成的文本即使带"记住"前缀，也只是进待确认，不会变成已确认事实。
     const body = text.replace(/^(?:请|帮我|麻烦你?)?(?:记住|记牢|记下|记一下|别忘了|不要忘记|留存一下)[:：,，\s]*/, '');
     if (body.length === 0) {
       rejected.push({ reason: 'remember_without_content' });
     } else {
+      const explicitUser = sourceType === 'user_explicit';
+      let confidence = 0.94;
+      if (sourceType === 'agent_generated') confidence = Math.min(confidence, AGENT_CONFIDENCE_CAP);
+      if (sourceType === 'user_inferred') confidence = Math.min(confidence, INFERRED_CONFIDENCE_CAP);
       candidates.push(
         buildCandidate({
           ...base,
           text: body,
           memoryType: pickType({ hasPlanShape, hasPreferenceShape, hasCommitmentShape, hasTaskShape, hasFactShape, status }),
-          tier: 'core',
-          state: 'active',
-          confidence: 0.94,
+          tier: explicitUser ? 'core' : 'normal',
+          state: explicitUser ? 'active' : null, // 非用户直说交给 writer 路由（agent_generated 只会到 pending）
+          confidence,
           status: status === 'unknown' ? 'undecided' : status,
           when,
-          explicit: true,
+          explicit: explicitUser,
         }),
       );
     }
@@ -275,8 +296,8 @@ export function extractCandidates(rawText, options = {}) {
   }
 
   // Agent 自己推断出来的内容，置信度封顶到中档 -> 只会进 pending_confirm。
-  if (sourceType === 'agent_generated') confidence = Math.min(confidence, 0.49);
-  if (sourceType === 'user_inferred') confidence = Math.min(confidence, 0.75);
+  if (sourceType === 'agent_generated') confidence = Math.min(confidence, AGENT_CONFIDENCE_CAP);
+  if (sourceType === 'user_inferred') confidence = Math.min(confidence, INFERRED_CONFIDENCE_CAP);
 
   const tier = memoryType === 'preference' && confidence >= 0.8 ? 'core' : memoryType === 'event' ? 'edge' : 'normal';
 
@@ -306,8 +327,10 @@ function pickType(shapes) {
 
 /** 组装一个候选：校验槽位、截断长度、生成 canonical/summary。不写库。 */
 function buildCandidate(input) {
-  const maxCanonical = 400;
-  const maxSummary = 160;
+  const limits = input.limits ?? {};
+  const maxCanonical = limits.maxCanonicalChars ?? 400;
+  const maxSummary = limits.maxSummaryChars ?? 160;
+  const maxPayloadBytes = limits.maxPayloadBytes ?? 2048;
   const canonical = String(input.text).trim().slice(0, maxCanonical);
   const payloadRaw = {
     subject: input.subject ?? (/(?:我|主人)/.test(input.text) ? '主人' : undefined),
@@ -317,7 +340,7 @@ function buildCandidate(input) {
     status: input.status,
     source_type: input.sourceType,
   };
-  const slotCheck = validateSlots(payloadRaw, { maxPayloadBytes: 2048 });
+  const slotCheck = validateSlots(payloadRaw, { maxPayloadBytes });
   const summary = canonical.length > maxSummary ? `${canonical.slice(0, maxSummary - 1)}…` : canonical;
   const validity = computeValidity(input.when, input.memoryType);
   return {
@@ -396,14 +419,15 @@ function extractObject(text, memoryType) {
  * 所以对 object 额外切出 2~4 字子串作为**低权重**锚点；范围只限 object，
  * 不像整句滑窗那样产生"三要""都出"这类噪声。
  */
-function entitySlices(text, { min = 2, max = 4, limit = 8 } = {}) {
+function entitySlices(text, { min = 2, max = 4, limit = 8, filter = false } = {}) {
   const value = String(text ?? '');
   const runs = value.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
   const out = [];
   const seen = new Set();
+  const reject = (slice) => seen.has(slice) || STOPWORDS.has(slice) || (filter && isNoiseSlice(slice));
   for (const run of runs) {
     if (run.length <= max) {
-      if (!seen.has(run)) {
+      if (!reject(run)) {
         seen.add(run);
         out.push(run);
       }
@@ -412,7 +436,7 @@ function entitySlices(text, { min = 2, max = 4, limit = 8 } = {}) {
     for (let len = min; len <= max && out.length < limit; len += 1) {
       for (let start = 0; start + len <= run.length && out.length < limit; start += 1) {
         const slice = run.slice(start, start + len);
-        if (STOPWORDS.has(slice) || seen.has(slice)) continue;
+        if (reject(slice)) continue;
         seen.add(slice);
         out.push(slice);
       }
@@ -420,6 +444,19 @@ function entitySlices(text, { min = 2, max = 4, limit = 8 } = {}) {
     if (out.length >= limit) break;
   }
   return out.slice(0, limit);
+}
+
+/** 虚词/助词开头或结尾的切片没有检索价值（"站的""人喜""的猫"）。 */
+const SLICE_EDGE_NOISE = /^[的了着过吧呢吗啊呀哦嘛啦]|[的了着过吧呢吗啊呀哦嘛啦]$/;
+/** 纯功能字开头的切片（"是在""和我"）也不当锚点。 */
+const SLICE_HEAD_NOISE = /^(?:在|是|有|和|与|就|都|也|很|再|把|被|让|给|对|从|向|而|并)/;
+
+function isNoiseSlice(value) {
+  if (value.length < 2) return true;
+  if (STOPWORDS.has(value)) return true;
+  if (SLICE_EDGE_NOISE.test(value)) return true;
+  if (SLICE_HEAD_NOISE.test(value)) return true;
+  return false;
 }
 
 /** 依据候选内容生成锚点（token/role/权重）。 */
@@ -444,14 +481,14 @@ export function anchorsForCandidate(candidate) {
   // object 的实体切片（低权重）：让"豆豆""成都"这类简称也能命中。
   for (const slice of entitySlices(payload.object)) push(slice, 'entity', 'object', 0.35);
 
-  // 全文里的动作/主题词切片（更低权重，最多 4 个）：让"出差""小面"这类词也能当锚点。
-  // 只取少量 + 低权重 + IDF 抑制，避免退化成"整句滑窗"的噪声（对比数据见 TEST-REPORT）。
-  for (const slice of entitySlices(candidate.canonicalText, { max: 3, limit: 4 })) {
+  // 全文里的动作/主题词切片（更低权重，最多 6 个）：让"出差""小面"这类词也能当锚点。
+  // 只有这一类走 isNoiseSlice 过滤（"这样想的""站的""人喜"这类不再入库）；
+  // object 与短语锚点是短语级的，天然不产碎片，不做额外过滤以免损失召回。
+  for (const slice of entitySlices(candidate.canonicalText, { max: 3, limit: 6, filter: true })) {
     push(slice, 'topic', 'topic', 0.2);
   }
 
   // 槽位抽不到的细节靠短语锚点补，权重低于槽位锚点。
-  // 注意：不把 payload.action（= memory_type，如 "plan"）当锚点 —— 那是分类标签不是词。
   for (const token of extractAnchorTokens(candidate.canonicalText, { limit: 8 })) {
     if (token === candidate.memoryType) continue;
     push(token, 'topic', 'topic', 0.5);

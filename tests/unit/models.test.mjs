@@ -93,3 +93,27 @@ test('assertEnum 拒绝非法值', () => {
   assert.ok(STATUS_VALUES.includes('considering'));
   assert.ok(STATUS_VALUES.includes('cancelled'));
 });
+
+test('敏感类别覆盖：精确住址 / 用药 / 手机号（旧规则全漏）', () => {
+  for (const text of [
+    '我住在成都市武侯区天府大道1号',
+    '我最近在吃降压药',
+    '我的手机号13800138000',
+    '我住在春熙路',
+    '我住院了，下周手术',
+  ]) {
+    assert.equal(classifySensitivity(text).sensitivity, 'sensitive', `应判为敏感：${text}`);
+  }
+});
+
+test('敏感类别不误伤普通表达（"住在爸爸的电脑里"这类不能拦）', () => {
+  for (const text of [
+    '我住在爸爸的电脑里',
+    '我喜欢猫',
+    '我叫小鲸鱼，是 DeepSeek 娘',
+    '我的QQ号是3162869780',
+    '我住在成都',
+  ]) {
+    assert.equal(classifySensitivity(text).sensitivity, 'normal', `不应判为敏感：${text}`);
+  }
+});

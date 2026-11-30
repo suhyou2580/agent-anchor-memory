@@ -7,8 +7,8 @@
  *  - FTS 的 `toks` 列由 tokenize.tokenText() 生成，写入/更新/删除必须同步维护。
  */
 
-import { newAnchorId, newNodeId, newEventId } from './models.js';
-import { tokenText, ftsExpression, anchorCandidates, normalizeText } from './tokenize.js';
+import { newAnchorId, newNodeId, newEventId, newStatId, newRunId } from './models.js';
+import { tokenText, ftsExpression, anchorCandidates } from './tokenize.js';
 
 const NODE_COLUMNS = `node_id, owner_scope, payload_json, canonical_text, summary, memory_type, tier, stage, state,
   extraction_confidence, source_confidence, source_type, source_ref, strength_base, strength_base_at,
@@ -172,15 +172,6 @@ export function insertEdge(handle, ownerScope, { fromNodeId, toNodeId, rel, weig
        DO UPDATE SET weight = excluded.weight, updated_at = excluded.updated_at`,
     )
     .run(`E_${fromNodeId}_${toNodeId}_${rel}`.slice(0, 96), ownerScope, fromNodeId, toNodeId, rel, weight, now, now);
-}
-
-export function edgesOf(handle, ownerScope, nodeId) {
-  return handle.db
-    .prepare(
-      `SELECT edge_id, from_node_id, to_node_id, rel, weight FROM memory_edges
-       WHERE owner_scope = ? AND (from_node_id = ? OR to_node_id = ?)`,
-    )
-    .all(ownerScope, nodeId, nodeId);
 }
 
 // ── 全文索引 ────────────────────────────────────────────────────────────────
@@ -379,17 +370,6 @@ export function listNodes(handle, ownerScope, filter = {}) {
   return { total, limit, offset, rows: rows.map(parsePayload) };
 }
 
-/** 只有在**实际注入**之后才更新 last_recalled_at（计划书 §8.1 第 9 步）。 */
-export function markRecalled(handle, ownerScope, nodeIds, at) {
-  if (nodeIds.length === 0) return 0;
-  const stmt = handle.db.prepare(
-    'UPDATE memory_nodes SET last_recalled_at = ? WHERE node_id = ? AND owner_scope = ?',
-  );
-  let changed = 0;
-  for (const nodeId of nodeIds) changed += Number(stmt.run(at, nodeId, ownerScope).changes ?? 0);
-  return changed;
-}
-
 /** 记录操作审计（不含正文）。 */
 export function recordEvent(handle, { ownerScope, op, targetId = null, result, errorCode = null, detail = null, now }) {
   handle.db
@@ -400,19 +380,10 @@ export function recordEvent(handle, { ownerScope, op, targetId = null, result, e
     .run(newEventId(), ownerScope, op, targetId, result, errorCode, detail ? JSON.stringify(detail) : null, now);
 }
 
-export function recentEvents(handle, ownerScope, limit = 20) {
-  return handle.db
-    .prepare(
-      `SELECT event_id, op, target_id, result, error_code, detail_json, created_at
-       FROM memory_events WHERE owner_scope = ? ORDER BY created_at DESC LIMIT ?`,
-    )
-    .all(ownerScope, limit);
-}
-
 export function insertStat(handle, ownerScope, kind, value, now) {
   handle.db
     .prepare('INSERT INTO recall_stats (stat_id, owner_scope, kind, value, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(`S_${Math.random().toString(36).slice(2, 12)}`, ownerScope, kind, value, now);
+    .run(newStatId(), ownerScope, kind, value, now);
 }
 
 export function statsBetween(handle, kind, fromIso, toIso) {
@@ -452,12 +423,6 @@ export function hasForgetMarker(handle, ownerScope, kind, value) {
   );
 }
 
-export function deleteForgetMarkersOfKind(handle, ownerScope, kind) {
-  return Number(
-    handle.db.prepare('DELETE FROM forget_markers WHERE owner_scope = ? AND marker_kind = ?').run(ownerScope, kind).changes ?? 0,
-  );
-}
-
 // ── 任务锁 ──────────────────────────────────────────────────────────────────
 
 export function acquireLock(handle, name, holder, { now, ttlMs }) {
@@ -480,7 +445,7 @@ export function releaseLock(handle, name, holder) {
 }
 
 export function startRun(handle, kind, now) {
-  const runId = `R_${Math.random().toString(36).slice(2, 12)}`;
+  const runId = newRunId();
   handle.db
     .prepare('INSERT INTO maintenance_runs (run_id, kind, started_at) VALUES (?, ?, ?)')
     .run(runId, kind, now);
@@ -500,8 +465,4 @@ export function lastRuns(handle, limit = 10) {
   return handle.db
     .prepare('SELECT * FROM maintenance_runs ORDER BY started_at DESC LIMIT ?')
     .all(limit);
-}
-
-export function normalizeForStorage(text) {
-  return normalizeText(text);
 }

@@ -11,12 +11,10 @@
     "maxHops": 1,
     "memoryContextBudgetRatio": 0.12,
     "maxMemoryTokens": 2000,
-    "allowEmptyResult": true,
     "minRelevance": 0.12,
     "relativeFloor": 0.7,
     "maxPerTopic": 2,
-    "candidateLimit": 200,
-    "vectorSearchEnabled": false
+    "candidateLimit": 200
   },
 
   "confidence": {
@@ -32,8 +30,7 @@
   },
 
   "retention": {
-    "minimumNonDeletedRecallDays": 200,
-    "coreAutoPhysicalDelete": false
+    "minimumNonDeletedRecallDays": 200
   },
 
   "lifecycle": {
@@ -47,8 +44,7 @@
   "extract": {
     "maxCanonicalChars": 400,
     "maxSummaryChars": 160,
-    "maxPayloadBytes": 2048,
-    "minRuleConfidence": 0.5
+    "maxPayloadBytes": 2048
   },
 
   "adapter": {

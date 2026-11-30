@@ -11,10 +11,17 @@ const T0 = new Date('2026-10-19T10:00:00.000Z');
 
 /** Windows 上句柄未释放时 rm 会 EPERM；测试清理失败不影响断言。 */
 function tolerantCleanup(databasePath) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.rmSync(`${databasePath}${suffix}`, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
   try {
-    tolerantCleanup(databasePath);
+    fs.rmSync(path.dirname(databasePath), { recursive: true, force: true });
   } catch {
-    /* ignore */
+    /* 目录仍有句柄时留给系统清理 */
   }
 }
 
@@ -59,8 +66,10 @@ test('模式 A 接线：pre-step 里真的把记忆注入到模型请求前的�
   let dispose;
   try {
     // 先写入一条记忆（用独立的 service 实例写同一个库）
+    // 注意：这里刻意用**不带日期**的事实，避免测试随真实日历变红
+    // （带日期的计划会设 valid_until，过两天就不再注入 —— 那是正确行为，但不该让测试依赖系统时间）。
     const seed = createMemoryService({ config: { databasePath, defaultScope: scope } });
-    const written = seed.write('我下周三要去成都出差', { now: T0 });
+    const written = seed.write('我住在成都', { now: T0 });
     assert.ok(written.written.length === 1);
     seed.close();
 

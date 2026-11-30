@@ -77,6 +77,8 @@ export function recall(handle, cfg, ownerScope, query, options = {}) {
   const budgetTokens = Number.isFinite(options.budgetTokens)
     ? options.budgetTokens
     : cfg.recall.maxMemoryTokens;
+  // 敏感记忆默认不进普通召回；调用方显式要求（include_sensitive）时才纳入。
+  const includeSensitive = options.includeSensitive === true;
   let ftsError = null;
 
   const candidateLimit = cfg.recall.candidateLimit;
@@ -121,7 +123,7 @@ export function recall(handle, cfg, ownerScope, query, options = {}) {
       const until = new Date(node.valid_until).getTime();
       if (Number.isFinite(until) && until < now.getTime()) continue;
     }
-    if (!options.includeSensitive && node.sensitivity !== 'normal') continue;
+    if (!includeSensitive && node.sensitivity !== 'normal') continue;
 
     const anchorHit = anchorById.get(node.node_id);
     const features = {

@@ -153,3 +153,28 @@ test('Agent 生成的推断不会自动成为已确认事实', () => {
     cleanup();
   }
 });
+
+test('"记住"前缀不能让 agent_generated 直接变已确认事实（旧版会写成 core/active）', () => {
+  const { service, cleanup } = makeService();
+  try {
+    const result = service.write('记住主人喜欢橘猫', { now: T0, sourceType: 'agent_generated' });
+    assert.equal(result.written.length, 1);
+    assert.equal(result.written[0].state, 'pending_confirm', `应只进待确认，实际：${JSON.stringify(result.written[0])}`);
+    assert.ok(result.written[0].confidence < 0.5, '抽取置信度必须被来源封顶');
+    assert.equal(service.recall('橘猫', { now: T1 }).memories.length, 0, '待确认内容不得被注入');
+  } finally {
+    cleanup();
+  }
+});
+
+test('agent_generated 的普通句子进待确认，而不是被静默丢弃', () => {
+  const { service, cleanup } = makeService();
+  try {
+    const result = service.write('主人喜欢橘猫', { now: T0, sourceType: 'agent_generated' });
+    assert.equal(result.written.length, 1);
+    assert.equal(result.written[0].state, 'pending_confirm');
+    assert.ok(result.written[0].node_id, '必须有 node_id（可被 memory_confirm 处理）');
+  } finally {
+    cleanup();
+  }
+});

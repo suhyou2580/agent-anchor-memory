@@ -21,11 +21,13 @@ import * as control from './control.js';
 import * as lifecycle from './lifecycle.js';
 import { effectiveStrength } from './scoring.js';
 import { fingerprint, RECALLABLE_STATES } from './models.js';
+import * as models from './models.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(HERE, '..');
 
-control.initControl(writer);
+/** 缺省配置文件：<插件目录>/config.json（不存在时按内置默认值跑）。 */
+export const DEFAULT_CONFIG_FILE = path.join(PLUGIN_ROOT, 'config.json');
 
 const SCOPE_PATTERN = /^[A-Za-z0-9_:.\-]{1,128}$/;
 
@@ -35,9 +37,11 @@ const SCOPE_PATTERN = /^[A-Za-z0-9_:.\-]{1,128}$/;
  */
 export function createMemoryService(options = {}) {
   const baseDir = options.baseDir ?? PLUGIN_ROOT;
+  // 配置优先级：显式 config 对象 > ANCHOR_MEMORY_CONFIG（或显式 configFile）> <插件目录>/config.json > 内置默认。
+  // 这里必须给出缺省路径：三个入口（Host 插件 / MCP server / 库调用方）都要读到同一份配置。
   const cfg = options.config
     ? validateConfig(options.config)
-    : loadConfig({ filePath: options.configFile, env: options.env });
+    : loadConfig({ filePath: options.configFile || path.join(baseDir, 'config.json'), env: options.env });
   const databasePath = resolveDatabasePath(cfg, baseDir);
 
   const handle = openDatabase(databasePath);
@@ -138,6 +142,114 @@ export function createMemoryService(options = {}) {
         })),
         rejected: out.rejected,
         suppressed: out.suppressed,
+      };
+    },
+
+    /**
+     * 结构化写入（给其它插件用的**明确接口**，不走规则抽取）。
+     *
+     * 与 `write()` 的区别：`write()` 吃一段自然语言、靠规则抽取槽位；
+     * 这里由调用方直接给出已经结构化的槽位与来源。适用场景：视频理解插件
+     * 已经产出严格结构化的事件/摘要，再让规则去"猜"一遍纯属浪费且容易失真。
+     *
+     * 仍然强制：槽位结构校验、隐私闸门（凭据拒绝/敏感需授权）、置信度路由、
+     * 敏感度判定、FTS 与锚点维护、审计。
+     */
+    writeStructured(input = {}, opts = {}) {
+      const scope = resolveScope(opts.scope);
+      const now = opts.now ?? new Date();
+      if (!cfg.enabled) return { ok: false, error: 'disabled' };
+
+      const allowedTypes = ['preference', 'fact', 'plan', 'commitment', 'task', 'correction', 'event'];
+      const memoryType = String(input.memoryType ?? 'event');
+      if (!allowedTypes.includes(memoryType)) {
+        return { ok: false, error: 'invalid_memory_type', message: `memoryType 必须是 ${allowedTypes.join('/')}` };
+      }
+      const sourceType = String(input.sourceType ?? 'agent_generated');
+      if (!['user_explicit', 'user_inferred', 'agent_generated', 'imported'].includes(sourceType)) {
+        return { ok: false, error: 'invalid_source_type', message: 'sourceType 非法' };
+      }
+      const canonicalText = String(input.canonicalText ?? '').trim();
+      if (canonicalText.length === 0) return { ok: false, error: 'empty_content', message: 'canonicalText 不能为空' };
+      if (canonicalText.length > cfg.extract.maxCanonicalChars) {
+        return { ok: false, error: 'content_too_long', message: `canonicalText 超过 ${cfg.extract.maxCanonicalChars} 字符` };
+      }
+
+      // 隐私闸门先判：凭据类直接拒、敏感类需显式授权（优先级高于结构校验，
+      // 因为"这是密码"比"槽位没填全"更重要，报错也要先说这个）
+      const sensitivityInfo = models.classifySensitivity(canonicalText);
+      if (sensitivityInfo.forbidden) {
+        return { ok: false, error: 'forbidden_content', message: '内容包含凭据类信息，拒绝写入长期记忆' };
+      }
+      if (sensitivityInfo.sensitivity === 'sensitive' && !cfg.privacy.storeSensitiveByDefault) {
+        return { ok: false, error: 'sensitive_requires_opt_in', message: '敏感内容默认不长期保存' };
+      }
+
+      // 槽位结构校验（与规则抽取共用同一个校验器）；允许不提供槽位
+      const rawPayload = input.payload && typeof input.payload === 'object' ? input.payload : {};
+      let checkedPayload = {};
+      if (Object.keys(rawPayload).length > 0) {
+        const check = models.validateSlots(rawPayload, { maxPayloadBytes: cfg.extract.maxPayloadBytes });
+        if (!check.ok) return { ok: false, error: 'invalid_payload', issues: check.errors };
+        checkedPayload = check.payload;
+      }
+
+      const tier = ['core', 'normal', 'edge'].includes(String(input.tier)) ? String(input.tier) : 'normal';
+      const confidence = Number.isFinite(input.confidence) ? Math.min(1, Math.max(0, Number(input.confidence))) : 0.9;
+      const summary = String(input.summary ?? canonicalText).slice(0, cfg.extract.maxSummaryChars);
+
+      // 状态由「调用方显式意图 + 来源 + 置信度」共同决定，不再一律 active：
+      //  - state='active' 只有 user_explicit（用户直说）才被采纳，其它来源仍走阈值路由；
+      //  - state='pending_confirm' 强制进待确认（哪怕置信度够高）；
+      //  - 不传则由 writer 按 confidence / source_type 路由（agent_generated 永远只到 pending）。
+      const requestedState = input.state === 'active' && sourceType === 'user_explicit'
+        ? 'active'
+        : input.state === 'pending_confirm'
+          ? 'pending'
+          : null;
+
+      const candidate = {
+        memoryType,
+        tier,
+        requestedState,
+        confidence,
+        sourceType,
+        sourceRef: input.sourceRef ?? null,
+        sensitivity: sensitivityInfo.sensitivity,
+        canonicalText,
+        summary,
+        payload: checkedPayload,
+        payloadErrors: [],
+        validFrom: input.validFrom ?? null,
+        validUntil: input.validUntil ?? null,
+        status: checkedPayload?.status ?? 'unknown',
+        when: checkedPayload?.when ?? null,
+        explicit: sourceType === 'user_explicit',
+        createdAt: now.toISOString(),
+      };
+
+      let result = null;
+      try {
+        result = transaction(handle, () => writer.writeCandidate(handle, cfg, scope, candidate, {
+          now,
+          sourceRef: candidate.sourceRef,
+        }));
+      } catch (error) {
+        return { ok: false, error: 'write_failed', message: String(error?.message ?? error) };
+      }
+      if (!result?.nodeId) {
+        return { ok: false, error: result?.reason ?? 'write_rejected', state: result?.state ?? null };
+      }
+      return {
+        ok: true,
+        node_id: result.nodeId,
+        state: result.state,
+        memory_type: memoryType,
+        tier,
+        deduplicated: Boolean(result.duplicateOf),
+        pending_confirm: result.pendingConfirm,
+        anchors: (result.anchors ?? []).map((anchor) => anchor.display_token ?? anchor),
+        owner_scope: scope,
       };
     },
 
@@ -260,6 +372,7 @@ export function createMemoryService(options = {}) {
 
     weekly(opts = {}) {
       const scope = resolveScope(opts.scope);
+      if (!cfg.lifecycle.weeklyMetricsEnabled) return { owner_scope: scope, ok: false, skipped: true, reason: 'disabled' };
       return { owner_scope: scope, ...lifecycle.weeklyMetrics(handle, scope, { now: opts.now ?? new Date(), days: opts.days }) };
     },
 

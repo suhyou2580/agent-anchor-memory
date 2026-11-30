@@ -27,8 +27,102 @@ const pluginLog = createLogger({ file: process.env.ANCHOR_MEMORY_LOG_FILE || nul
 const injectedTurns = new WeakMap();
 
 /**
+ * DSH 每轮追加的运行时上下文块（file policy / workspace / 沙箱等）。
+ * 它是环境快照，不含任何用户意图 —— 拿它当查询会让召回被样板词驱动。
+ */
+const RUNTIME_CONTEXT_PREFIX = 'Current runtime context';
+
+/** QQ 桥接信封里承载"这一轮真正要回的消息"的段落。 */
+const SNAPSHOT_MARKER = '【本次消息快照】';
+
+/** 单条查询最多保留多少字符：防止整段信封把 FTS/锚点候选撑爆（实测 7,000 字信封让召回慢 35 倍）。 */
+const MAX_QUERY_CHARS = 500;
+
+/** 信封快照里最多取几条最新消息。 */
+const SNAPSHOT_MAX_MESSAGES = 5;
+
+function collectText(message) {
+  const parts = [];
+  for (const block of message.content ?? []) {
+    if (block && block.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+  }
+  return parts.join('\n');
+}
+
+const isRuntimeContext = (text) => text.startsWith(RUNTIME_CONTEXT_PREFIX);
+
+const isEnvelopeText = (text) => text.startsWith('【当前时间】')
+  || text.includes(SNAPSHOT_MARKER)
+  || text.includes('【会话令牌】');
+
+function parseSnapshot(scope) {
+  const start = scope.indexOf('{');
+  if (start < 0) return null;
+  const candidates = [];
+  const lineEnd = scope.indexOf('\n', start);
+  if (lineEnd > start) candidates.push(scope.slice(start, lineEnd));
+  const lastBrace = scope.lastIndexOf('}');
+  if (lastBrace > start) candidates.push(scope.slice(start, lastBrace + 1));
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      /* 换下一个候选 */
+    }
+  }
+  return null;
+}
+
+/**
+ * 从 QQ 桥接信封里取出"真正要回的消息"。
+ *
+ * 信封形态（实测 7,000 字左右）：【当前时间】…【本次消息快照】{"messages":[…],"recent":[…]}…
+ * 真实消息在快照 JSON 里；信封的其它段落（角色卡、表情包策略、唤醒状态）全是样板文。
+ * 取不到就返回空串，让上层继续往更早的消息找（宁可这次不注入，也不要拿样板文去召回）。
+ */
+function extractEnvelopeMessages(text) {
+  const markerAt = text.indexOf(SNAPSHOT_MARKER);
+  const scope = markerAt >= 0 ? text.slice(markerAt + SNAPSHOT_MARKER.length) : text;
+  const snapshot = parseSnapshot(scope);
+  const list = Array.isArray(snapshot?.messages) && snapshot.messages.length > 0
+    ? snapshot.messages
+    : Array.isArray(snapshot?.recent)
+      ? snapshot.recent
+      : [];
+  const lines = [];
+  for (const item of list.slice(-SNAPSHOT_MAX_MESSAGES)) {
+    const who = String(item?.sender ?? item?.ownerLabel ?? '').trim();
+    const content = String(item?.text ?? '').trim();
+    if (content.length === 0) continue;
+    lines.push(who ? `${who}：${content}` : content);
+  }
+  if (lines.length > 0) return lines.join('\n');
+
+  // JSON 解析失败时的兜底：按出现顺序抓快照段里的 "text":"…"，取最后几条。
+  const found = [...scope.matchAll(/"text"\s*:\s*"((?:[^"\\]|\\.)*)"/g)]
+    .map((match) => {
+      try {
+        return JSON.parse(`"${match[1]}"`);
+      } catch {
+        return match[1];
+      }
+    })
+    .filter((item) => typeof item === 'string' && item.trim().length > 0);
+  return found.slice(-SNAPSHOT_MAX_MESSAGES).join('\n');
+}
+
+function clipQuery(text) {
+  const value = String(text ?? '').replace(/\r/g, '').trim();
+  return value.length > MAX_QUERY_CHARS ? value.slice(0, MAX_QUERY_CHARS).trim() : value;
+}
+
+/**
  * 从 pre-step 的消息里取出"本轮真正的用户输入"。
- * 只认 `source.kind === 'user'` 的消息，避免把我们自己注入的参考数据当成查询。
+ *
+ * 只认 `source.kind === 'user'` 的消息（跳过我们自己注入的参考数据），并逐条跳过：
+ *  1. DSH 运行时上下文块（每轮都追加，不含意图）；
+ *  2. QQ 桥接信封 —— 从中抽出【本次消息快照】里的真实消息，而不是拿整段样板文当查询。
+ * 拿不到可用的查询时返回空串：宁可不注入，也不要拿样板文召回一堆无关记忆。
  */
 export function extractUserQuery(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return '';
@@ -36,12 +130,12 @@ export function extractUserQuery(messages) {
     const message = messages[index];
     if (!message || message.role !== 'user') continue;
     if (message.source && message.source.kind && message.source.kind !== 'user') continue;
-    const parts = [];
-    for (const block of message.content ?? []) {
-      if (block && block.type === 'text' && typeof block.text === 'string') parts.push(block.text);
-    }
-    const text = parts.join('\n').trim();
-    if (text.length > 0) return text;
+    const text = collectText(message).trim();
+    if (text.length === 0) continue;
+    if (isRuntimeContext(text)) continue;
+    const candidate = isEnvelopeText(text) ? extractEnvelopeMessages(text) : text;
+    const query = clipQuery(candidate);
+    if (query.length >= 2) return query;
   }
   return '';
 }
