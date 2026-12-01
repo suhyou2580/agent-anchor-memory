@@ -99,6 +99,8 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
       result: 'deduplicated',
       now: nowIso,
     });
+    // 去重也是"内容的一次确认"：source_version 前进，deletion_epoch 不动。
+    repo.bumpScopeVersion(handle, ownerScope, { now: nowIso });
     return {
       nodeId: exact.node_id,
       state: exact.state,
@@ -145,6 +147,8 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
     dedupe_key: dedupeKey,
     topic_key: topicKey,
   });
+  // 每次落新节点都让 source_version 前进（PCE 据此惰性重算 L0）。
+  repo.bumpScopeVersion(handle, ownerScope, { now: nowIso });
 
   const anchors = anchorsForCandidate(candidate);
   for (const anchor of anchors) {

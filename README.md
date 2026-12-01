@@ -333,6 +333,32 @@ plug-in/anchor-memory/
 
 ## 12. 变更记录
 
+### v1.3.0（2026-12-02）
+
+**新增接口（为 PCE 契约，详见 PCE 仓库 DECISIONS.md §3.2 / §3.5）**
+
+1. `scopeVersion({ scope })`：返回该 scope 的 `source_version` / `deletion_epoch`（主键单行查询，
+   成本与记忆量无关）。PCE 用它判断派生摘要（L0）是否需要重算或立即停用。
+2. `history({ nodeId } | { topicKey }, { limit })`：同主题版本链，时间正序，含
+   `superseded / cancelled / expired`；`nodeId` 与 `topicKey` **二选一**；`deleted` 只返回墓碑
+   （正文已清空，预览为 null）。没有 `topic_key` 的旧数据沿 `supersedes` 边前后追溯。
+3. 迁移 `002_scope_versions.sql`：`scope_versions(owner_scope PK, source_version, deletion_epoch, updated_at)`。
+
+**版本号写入点（重要，读代码前先看这张表）**
+
+| 操作 | source_version | deletion_epoch |
+|---|---|---|
+| `write` / 结构化写入 | +1 | — |
+| 去重命中（内容被再次确认） | +1 | — |
+| `confirm(true)` | +1 | — |
+| `expire`（时间限定记忆到期） | +1 | —（时效性条目本就不进 L0） |
+| `confirm(false)`（否定=撤回） | +1 | +1 |
+| `correct`（旧值被替代） | +1 | +1 |
+| `forget` | +1 | +1（与"屏蔽召回"同一个事务） |
+
+**测试**：159 个用例全绿（新增 `tests/integration/versioning.test.mjs` 11 例，
+覆盖两个版本号的每个写入点、跨 scope 隔离、history 参数与排序、迁移幂等）。
+
 ### v1.2.0（2026-12-01）
 
 **修复（行为变化，升级后需注意）**

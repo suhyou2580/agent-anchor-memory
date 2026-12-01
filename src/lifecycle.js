@@ -81,6 +81,9 @@ export function expireDue(handle, cfg, ownerScope, { now = new Date(), batchSize
     for (const row of rows) {
       repo.recordEvent(handle, { ownerScope, op: 'expire', targetId: row.node_id, result: 'expired', now: iso });
     }
+    // 过期只动 source_version：时效性条目本就不该进 L0（PCE 准入规则），
+    // 因此不需要 deletion_epoch，否则每日过期会反复击穿刺客缓存。
+    repo.bumpScopeVersion(handle, ownerScope, { now: iso });
   });
   return { expired: rows.length, ids: rows.map((row) => row.node_id) };
 }

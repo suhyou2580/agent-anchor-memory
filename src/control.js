@@ -106,6 +106,8 @@ export function forgetMemory(handle, cfg, ownerScope, { nodeId, now = new Date()
       result: 'blocked',
       now: iso,
     });
+    // 与"屏蔽召回"同一个事务：不允许出现"已删除但派生摘要还能用"的窗口。
+    repo.bumpScopeVersion(handle, ownerScope, { deletion: true, now: iso });
   });
 
   // ── 阶段 2：清理正文与索引 ──
@@ -305,6 +307,8 @@ export function correctMemory(handle, cfg, ownerScope, { nodeId, text, now = new
 
     repo.ftsUpsert(handle, newId, newText);
     repo.updateNode(handle, ownerScope, nodeId, { state: 'superseded', updated_at: iso });
+    // 纠正 = 撤回旧值：deletion_epoch 前进，旧派生摘要立即停用。
+    repo.bumpScopeVersion(handle, ownerScope, { deletion: true, now: iso });
     repo.insertEdge(handle, ownerScope, { fromNodeId: newId, toNodeId: nodeId, rel: 'supersedes', weight: 1, now: iso });
     repo.insertEdge(handle, ownerScope, { fromNodeId: newId, toNodeId: nodeId, rel: 'previous_version', weight: 1, now: iso });
     repo.recordEvent(handle, {
@@ -353,9 +357,12 @@ export function confirmMemory(handle, cfg, ownerScope, { nodeId, confirmed, now 
         updated_at: iso,
       });
       repo.recordEvent(handle, { ownerScope, op: 'confirm_memory', targetId: nodeId, result: 'confirmed', now: iso });
+      repo.bumpScopeVersion(handle, ownerScope, { now: iso });
     } else {
       repo.updateNode(handle, ownerScope, nodeId, { state: 'cancelled', updated_at: iso });
       repo.recordEvent(handle, { ownerScope, op: 'confirm_memory', targetId: nodeId, result: 'rejected', now: iso });
+      // 否定 = 撤回：与删除同档，deletion_epoch 前进。
+      repo.bumpScopeVersion(handle, ownerScope, { deletion: true, now: iso });
     }
   });
 

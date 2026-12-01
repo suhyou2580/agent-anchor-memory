@@ -466,3 +466,69 @@ export function lastRuns(handle, limit = 10) {
     .prepare('SELECT * FROM maintenance_runs ORDER BY started_at DESC LIMIT ?')
     .all(limit);
 }
+
+// ── scope 级版本号（PCE 契约）────────────────────────────────────────────────
+
+/**
+ * 递增 scope 版本号。**必须在写事务内调用**，这样"删除"与"deletionEpoch+1"原子生效
+ * （否则会出现删除完成但派生摘要继续使用的窗口）。
+ *
+ * @param {object} handle
+ * @param {string} ownerScope
+ * @param {{ deletion?: boolean, now: string|Date }} options
+ */
+export function bumpScopeVersion(handle, ownerScope, { deletion = false, now } = {}) {
+  const at = typeof now === 'string' ? now : new Date(now ?? Date.now()).toISOString();
+  const row = handle.db
+    .prepare('SELECT source_version, deletion_epoch FROM scope_versions WHERE owner_scope = ?')
+    .get(ownerScope);
+  const source = Number(row?.source_version ?? 0) + 1;
+  const epoch = Number(row?.deletion_epoch ?? 0) + (deletion ? 1 : 0);
+  handle.db
+    .prepare(
+      `INSERT INTO scope_versions (owner_scope, source_version, deletion_epoch, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (owner_scope) DO UPDATE SET
+         source_version = excluded.source_version,
+         deletion_epoch = excluded.deletion_epoch,
+         updated_at = excluded.updated_at`,
+    )
+    .run(ownerScope, source, epoch, at);
+  return { source_version: source, deletion_epoch: epoch, updated_at: at };
+}
+
+/** 单行读取 scope 版本（PCE 每轮注入前会调用，必须廉价）。 */
+export function readScopeVersion(handle, ownerScope) {
+  const row = handle.db
+    .prepare('SELECT source_version, deletion_epoch, updated_at FROM scope_versions WHERE owner_scope = ?')
+    .get(ownerScope);
+  return row
+    ? { source_version: Number(row.source_version), deletion_epoch: Number(row.deletion_epoch), updated_at: row.updated_at }
+    : { source_version: 0, deletion_epoch: 0, updated_at: null };
+}
+
+/** 按主题指纹取版本链（时间正序），供 history() 使用。 */
+export function listByTopicKey(handle, ownerScope, topicKey, limit = 100) {
+  return handle.db
+    .prepare(
+      `SELECT ${NODE_COLUMNS} FROM memory_nodes
+       WHERE owner_scope = ? AND topic_key = ?
+       ORDER BY created_at ASC, node_id ASC
+       LIMIT ?`,
+    )
+    .all(ownerScope, String(topicKey), limit)
+    .map(parsePayload);
+}
+
+/** 哪些节点替代了指定节点（按时间正序，供无 topic_key 的版本链使用）。 */
+export function listSupersedingNodes(handle, ownerScope, nodeId, limit = 10) {
+  return handle.db
+    .prepare(
+      `SELECT ${NODE_COLUMNS} FROM memory_nodes
+       WHERE owner_scope = ? AND supersedes_node_id = ?
+       ORDER BY created_at ASC, node_id ASC
+       LIMIT ?`,
+    )
+    .all(ownerScope, nodeId, limit)
+    .map(parsePayload);
+}

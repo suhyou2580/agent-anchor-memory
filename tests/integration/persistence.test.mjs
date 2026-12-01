@@ -35,15 +35,15 @@ test('迁移可重复执行：第二次打开不再应用任何迁移且数据�
   const databasePath = tempDbPath('migrate');
   const first = openDatabase(databasePath);
   const firstRun = migrate(first);
-  assert.deepEqual(firstRun.applied, ['001_initial_schema']);
+  assert.deepEqual(firstRun.applied, ['001_initial_schema', '002_scope_versions']);
   first.db.close();
 
   const second = openDatabase(databasePath);
   try {
     const secondRun = migrate(second);
     assert.deepEqual(secondRun.applied, [], '重复迁移不得再执行任何步骤');
-    assert.deepEqual(secondRun.skipped, ['001_initial_schema']);
-    assert.equal(schemaVersion(second), '001_initial_schema');
+    assert.deepEqual(secondRun.skipped, ['001_initial_schema', '002_scope_versions']);
+    assert.equal(schemaVersion(second), '002_scope_versions');
     assert.equal(second.db.prepare('SELECT COUNT(*) AS c FROM memory_nodes').get().c, 0);
   } finally {
     second.db.close();

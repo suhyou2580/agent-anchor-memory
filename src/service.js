@@ -355,6 +355,52 @@ export function createMemoryService(options = {}) {
       return node ? { ok: true, owner_scope: scope, memory: node } : { ok: false, error: 'not_found', nodeId };
     },
 
+    /** scope 级版本号（单行查询；PCE 用它判断派生摘要是否失效）。 */
+    scopeVersion(opts = {}) {
+      const scope = resolveScope(opts.scope);
+      return { owner_scope: scope, ...repo.readScopeVersion(handle, scope) };
+    },
+
+    /**
+     * 同主题版本链（PCE 契约）。
+     * nodeId / topicKey 二选一；时间正序；含 superseded/cancelled/expired；
+     * deleted 只返回墓碑（正文已清空，故 canonical_preview 为 null）。
+     */
+    history(input = {}, opts = {}) {
+      const scope = resolveScope(opts.scope);
+      const nodeId = typeof input.nodeId === 'string' && input.nodeId.length > 0 ? input.nodeId : null;
+      const topicKey = typeof input.topicKey === 'string' && input.topicKey.length > 0 ? input.topicKey : null;
+      if (Boolean(nodeId) === Boolean(topicKey)) {
+        return { ok: false, error: 'invalid_argument', message: 'history 需要 nodeId 或 topicKey 二选一' };
+      }
+      const limit = Math.min(Math.max(Number(input.limit) || 20, 1), 100);
+      let nodes = [];
+      let resolvedTopic = topicKey;
+      if (nodeId) {
+        const node = repo.getNode(handle, scope, nodeId);
+        if (!node) return { ok: false, error: 'not_found', nodeId };
+        resolvedTopic = node.topic_key ?? null;
+        nodes = resolvedTopic
+          ? repo.listByTopicKey(handle, scope, resolvedTopic, limit)
+          : buildVersionChain(handle, scope, node);
+      } else {
+        nodes = repo.listByTopicKey(handle, scope, topicKey, limit);
+      }
+      return {
+        ok: true,
+        owner_scope: scope,
+        topic_key: resolvedTopic,
+        order: 'asc',
+        versions: nodes.slice(0, limit).map((node) => ({
+          node_id: node.node_id,
+          state: node.state,
+          created_at: node.created_at,
+          supersedes: node.supersedes_node_id ?? null,
+          canonical_preview: node.canonical_text ? String(node.canonical_text).slice(0, 80) : null,
+        })),
+      };
+    },
+
     confirm(input, opts = {}) {
       const scope = resolveScope(opts.scope);
       const out = control.confirmMemory(handle, cfg, scope, {
@@ -401,6 +447,32 @@ export function createMemoryService(options = {}) {
   };
 
   return service;
+}
+
+/**
+ * 构造某节点的版本链：沿 supersedes 向前追旧值，再向后追"被谁替代"。
+ * 没有 topic_key 的旧数据靠这条路径也能拿到完整链。
+ */
+function buildVersionChain(handle, ownerScope, start, { maxForward = 50 } = {}) {
+  const chain = [start];
+  const seen = new Set([start.node_id]);
+  let cursor = start;
+  while (cursor.supersedes_node_id) {
+    const previous = repo.getNode(handle, ownerScope, cursor.supersedes_node_id);
+    if (!previous || seen.has(previous.node_id)) break;
+    seen.add(previous.node_id);
+    chain.unshift(previous);
+    cursor = previous;
+  }
+  let forward = start;
+  for (let index = 0; index < maxForward; index += 1) {
+    const [next] = repo.listSupersedingNodes(handle, ownerScope, forward.node_id, 1);
+    if (!next || seen.has(next.node_id)) break;
+    seen.add(next.node_id);
+    chain.push(next);
+    forward = next;
+  }
+  return chain;
 }
 
 // ── 进程内单例：MCP 工具与 Harness 插件各自 import 时共用同一个连接 ────────────
