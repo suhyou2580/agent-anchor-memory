@@ -104,7 +104,7 @@ test('memory_health 报告 schema、FTS、计数与适配器状态', () => {
     service.write('我讨厌香菜', { now: T0 });
     const health = payloadOf(invokeMemoryTool('memory_health', { include_metrics: true }, service));
     assert.equal(health.ok, true);
-    assert.equal(health.schema_version, '002_scope_versions');
+    assert.equal(health.schema_version, '003_usage_packages');
     assert.equal(health.fts5, true);
     assert.ok(health.counts.memory_nodes >= 1);
     assert.equal(health.adapter.auto_inject, true);

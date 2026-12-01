@@ -78,6 +78,18 @@ export function createMemoryService(options = {}) {
     }
   }
 
+  /** 检索指标（PCE 契约 §3.3）：只记"检索"，不记"注入"。 */
+  function recordRetrievalMetrics(scope, metrics, nowIso) {
+    try {
+      repo.insertStat(handle, scope, 'retrieval_calls', 1, nowIso);
+      repo.insertStat(handle, scope, 'retrieval_latency_ms', metrics.latencyMs, nowIso);
+      repo.insertStat(handle, scope, 'retrieval_candidates', metrics.candidates, nowIso);
+      if (metrics.ftsDegraded) repo.insertStat(handle, scope, 'retrieval_degraded', 1, nowIso);
+    } catch {
+      // 指标失败绝不影响检索结果。
+    }
+  }
+
   const service = {
     cfg,
     handle,
@@ -301,6 +313,92 @@ export function createMemoryService(options = {}) {
         }
       }
       return { ok: true, owner_scope: scope, ...result };
+    },
+
+    /**
+     * 纯读检索（PCE 契约 §3.2）。
+     * 不写 strength / last_recalled_at、不做注入预算裁剪；只写"检索"统计。
+     * @param {string} query
+     * @param {{ scope?: string, now?: Date, limit?: number, includeHistorical?: boolean, includeSensitive?: boolean }} [opts]
+     */
+    search(query, opts = {}) {
+      const scope = resolveScope(opts.scope);
+      const now = opts.now ?? new Date();
+      const nowIso = now.toISOString();
+      if (!cfg.enabled) return { ok: false, error: 'disabled' };
+      let result;
+      try {
+        result = retriever.searchCandidates(handle, cfg, scope, String(query ?? ''), {
+          now,
+          limit: opts.limit,
+          includeHistorical: opts.includeHistorical === true,
+          includeSensitive: opts.includeSensitive === true,
+        });
+      } catch (error) {
+        return { ok: false, error: 'search_failed', message: String(error?.message ?? error) };
+      }
+      recordRetrievalMetrics(scope, result.metrics, nowIso);
+      return { ok: true, owner_scope: scope, ...result };
+    },
+
+    /**
+     * 提交一次"实际注入"（PCE 契约 §3.2 / §3.4）。
+     * 幂等按 packageId；只有被注入的 active 节点会得到"注入标记"（strength + last_recalled_at + 阶段回升）。
+     * @param {{ packageId: string, injectedIds?: string[], injectedTokens?: number, usedTokens?: number }} input
+     */
+    commitUsage(input = {}, opts = {}) {
+      const scope = resolveScope(opts.scope);
+      const now = opts.now ?? new Date();
+      const nowIso = now.toISOString();
+      const packageId = String(input.packageId ?? '').trim();
+      if (packageId.length === 0) {
+        return { ok: false, error: 'invalid_argument', message: 'packageId 必填' };
+      }
+      if (!cfg.enabled) return { ok: false, error: 'disabled' };
+      const ids = Array.isArray(input.injectedIds)
+        ? input.injectedIds.filter((nodeId) => typeof nodeId === 'string' && nodeId.length > 0)
+        : [];
+      const injectedTokens = Number.isFinite(input.injectedTokens) ? Math.max(0, Number(input.injectedTokens)) : 0;
+      // 只有宿主明确反馈"确实被使用"时才记；注入 ≠ 使用（契约 §3.3）。
+      const usedTokens = Number.isFinite(input.usedTokens) ? Math.max(0, Number(input.usedTokens)) : null;
+
+      try {
+        return transaction(handle, () => {
+          if (!repo.claimPackage(handle, scope, packageId, nowIso, { injectedCount: ids.length, injectedTokens })) {
+            // 同一 package 重复提交：不重复计数、不重复加 strength。
+            return { ok: true, counted: false, owner_scope: scope };
+          }
+          let marked = 0;
+          for (const nodeId of ids) {
+            const node = repo.getNode(handle, scope, nodeId);
+            if (!node || node.state !== 'active') continue;
+            const current = effectiveStrength(node, now, cfg.strength);
+            const boosted = Math.min(1, current + cfg.strength.recallBoost);
+            repo.updateNode(handle, scope, nodeId, {
+              last_recalled_at: nowIso,
+              strength_base: Number(boosted.toFixed(4)),
+              strength_base_at: nowIso,
+              updated_at: nowIso,
+            });
+            if (node.stage !== 'full') lifecycle.promoteStage(handle, scope, nodeId, { now });
+            marked += 1;
+          }
+          repo.insertStat(handle, scope, 'injection_count', 1, nowIso);
+          repo.insertStat(handle, scope, 'injected_tokens', injectedTokens, nowIso);
+          if (usedTokens !== null) repo.insertStat(handle, scope, 'used_tokens_feedback', usedTokens, nowIso);
+          repo.recordEvent(handle, {
+            ownerScope: scope,
+            op: 'commit_usage',
+            targetId: null,
+            result: 'ok',
+            detail: { package_id: packageId, injected: marked },
+            now: nowIso,
+          });
+          return { ok: true, counted: true, owner_scope: scope, injected: marked };
+        });
+      } catch (error) {
+        return { ok: false, error: 'commit_failed', message: String(error?.message ?? error) };
+      }
     },
 
     /** 召回并渲染成可注入的文本片段（供回复前注入使用）。 */

@@ -333,6 +333,29 @@ plug-in/anchor-memory/
 
 ## 12. 变更记录
 
+### v1.4.0（2026-12-02）
+
+**新增接口（PCE 契约 §3.2 / §3.3 / §3.4）**
+
+1. `search(query, { scope, limit, includeHistorical, includeSensitive })`：**纯读**检索。
+   返回打分后的候选（`relevance` / `score` / `confidence` / `state` / `valid_until`…），
+   不做注入预算裁剪，**不写** `strength` / `last_recalled_at`，只写检索统计。
+2. `commitUsage({ packageId, injectedIds, injectedTokens, usedTokens? })`：提交一次"实际注入"。
+   按 `packageId` **幂等**（`usage_packages` 表，迁移 003）；只对 `active` 节点做注入标记
+   （strength + `last_recalled_at` + 阶段回升）。
+3. 统计口径拆分：`search` 写 `retrieval_calls / retrieval_latency_ms / retrieval_candidates`；
+   `commitUsage` 写 `injection_count / injected_tokens`（以及可选的 `used_tokens_feedback`）。
+   `weeklyMetrics()` 新增 `retrieval.*` / `injection.*` 两块，**旧字段保留一版**。
+4. 迁移 `003_usage_packages.sql`：`usage_packages(owner_scope, package_id, injected_count, injected_tokens, created_at)`，
+   主键 `(owner_scope, package_id)`。
+
+**为什么 lifecyle 标记要搬**：PCE 接管注入后不再有人调用 `recall()`，若"注入标记"仍留在 `recall()` 里，
+所有记忆都会按"从未被使用"衰减、降级与清理候选全部失真。现在只有 `commitUsage()` 会标记"被使用"，
+而 `search()` 绝不标记（检索过 ≠ 用过）。
+
+**测试**：167 个用例全绿（新增 `tests/integration/search-commit.test.mjs` 8 例：
+search 无副作用、统计口径、limit/历史、commitUsage 幂等与只标 active、缺 packageId 报错、周指标新旧并存）。
+
 ### v1.3.0（2026-12-02）
 
 **新增接口（为 PCE 契约，详见 PCE 仓库 DECISIONS.md §3.2 / §3.5）**

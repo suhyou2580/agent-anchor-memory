@@ -532,3 +532,18 @@ export function listSupersedingNodes(handle, ownerScope, nodeId, limit = 10) {
     .all(ownerScope, nodeId, limit)
     .map(parsePayload);
 }
+
+/**
+ * 认领一个注入包（幂等）。返回 true 表示"首次认领"，false 表示重复提交。
+ * 必须在 commit_usage 的事务内调用，避免并发重复。
+ */
+export function claimPackage(handle, ownerScope, packageId, at, { injectedCount = 0, injectedTokens = 0 } = {}) {
+  const result = handle.db
+    .prepare(
+      `INSERT INTO usage_packages (owner_scope, package_id, injected_count, injected_tokens, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (owner_scope, package_id) DO NOTHING`,
+    )
+    .run(ownerScope, packageId, injectedCount, injectedTokens, at);
+  return Number(result.changes ?? 0) === 1;
+}

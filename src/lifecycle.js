@@ -301,6 +301,10 @@ function percentile(values, p) {
 
 /**
  * 周度指标（计划书 §11.2）。全部基于本地记录统计，不包含任何记忆正文。
+ *
+ * 两套口径并存（DECISIONS §3.6：旧字段保留一个版本）：
+ *   - 旧：recall_calls / avg_injected_tokens / … —— 由 recall()（含引擎自带注入）写入
+ *   - 新：retrieval.* / injection.* —— 由 search() / commit_usage()（PCE 路径）写入
  */
 export function weeklyMetrics(handle, ownerScope, { now = new Date(), days = 7 } = {}) {
   const from = new Date(now.getTime() - days * DAY_MS).toISOString();
@@ -311,6 +315,12 @@ export function weeklyMetrics(handle, ownerScope, { now = new Date(), days = 7 }
   const usedTokens = repo.statsBetween(handle, 'used_tokens', from, to);
   const recalls = repo.statsBetween(handle, 'recall_total', from, to);
   const emptyRecalls = repo.statsBetween(handle, 'recall_empty', from, to);
+  // PCE 路径的新口径（与旧口径互不影响）
+  const retrievalCalls = repo.statsBetween(handle, 'retrieval_calls', from, to);
+  const retrievalLatency = repo.statsBetween(handle, 'retrieval_latency_ms', from, to);
+  const retrievalCandidates = repo.statsBetween(handle, 'retrieval_candidates', from, to);
+  const injectionCount = repo.statsBetween(handle, 'injection_count', from, to);
+  const injectedTokens = repo.statsBetween(handle, 'injected_tokens', from, to);
   const deleteFailures = handle.db
     .prepare(
       `SELECT COUNT(*) AS c FROM memory_events
@@ -325,6 +335,7 @@ export function weeklyMetrics(handle, ownerScope, { now = new Date(), days = 7 }
     window_days: days,
     from,
     to,
+    // 旧口径（legacy，保留一版）
     recall_calls: recalls.length,
     empty_recall_rate: recalls.length === 0 ? null : Number((emptyRecalls.length / recalls.length).toFixed(4)),
     avg_candidate_count: candidates.length === 0 ? null : Number((sum(candidates) / candidates.length).toFixed(2)),
@@ -332,6 +343,27 @@ export function weeklyMetrics(handle, ownerScope, { now = new Date(), days = 7 }
     avg_injected_tokens: usedTokens.length === 0 ? null : Number((sum(usedTokens) / usedTokens.length).toFixed(1)),
     p95_latency_ms: percentile(recallLatency, 95),
     p50_latency_ms: percentile(recallLatency, 50),
+    // 新口径（PCE 契约 §3.3）：检索与注入分开统计
+    retrieval: {
+      calls: retrievalCalls.length,
+      p50_latency_ms: percentile(retrievalLatency, 50),
+      p95_latency_ms: percentile(retrievalLatency, 95),
+      avg_candidates: retrievalCandidates.length === 0
+        ? null
+        : Number((sum(retrievalCandidates) / retrievalCandidates.length).toFixed(2)),
+    },
+    injection: {
+      count: injectionCount.length,
+      total_injected_tokens: sum(injectedTokens),
+      avg_injected_tokens: injectedTokens.length === 0
+        ? null
+        : Number((sum(injectedTokens) / injectedTokens.length).toFixed(1)),
+      // used_tokens 只有在宿主提供可靠反馈时才有值；没给就是 null（不是 0）。
+      used_tokens: (() => {
+        const feedback = repo.statsBetween(handle, 'used_tokens_feedback', from, to);
+        return feedback.length === 0 ? null : sum(feedback);
+      })(),
+    },
     delete_failures: deleteFailures,
     purge_pending: pendingPurges,
     integrity: checkIntegrity(handle, ownerScope),

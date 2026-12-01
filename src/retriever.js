@@ -57,42 +57,31 @@ function queryDate(query, now) {
 }
 
 /**
- * 召回。
- * @param {object} handle
- * @param {object} cfg
- * @param {string} ownerScope
- * @param {string} query - 当前问题
- * @param {object} [options]
- * @param {Date} [options.now]
- * @param {number} [options.budgetTokens] - 覆盖预算
- * @param {boolean} [options.includeHistorical] - 历史查询（允许 superseded/cancelled/expired）
- * @returns {object} 注入载荷 + 统计
+ * 候选池 + 打分（recall 与 search 的公共前半段）。
+ *
+ * **纯读**：不写任何统计、不动 strength / last_recalled_at。
+ * 不做注入预算裁剪，也不做 topK/多样性限制——那是上层（recall 或 PCE 的 Composer）的事。
  */
-export function recall(handle, cfg, ownerScope, query, options = {}) {
-  const startedAt = process.hrtime.bigint();
-  const now = options.now ?? new Date();
-  const nowIso = now.toISOString();
+function collectScoredCandidates(handle, cfg, ownerScope, query, {
+  now,
+  includeHistorical = false,
+  includeSensitive = false,
+  candidateLimit = cfg.recall.candidateLimit,
+} = {}) {
   const intent = detectIntent(query);
   const qDate = queryDate(query, now);
-  const budgetTokens = Number.isFinite(options.budgetTokens)
-    ? options.budgetTokens
-    : cfg.recall.maxMemoryTokens;
-  // 敏感记忆默认不进普通召回；调用方显式要求（include_sensitive）时才纳入。
-  const includeSensitive = options.includeSensitive === true;
-  let ftsError = null;
-
-  const candidateLimit = cfg.recall.candidateLimit;
   // 历史查询要能看到被替代/取消/过期的版本；普通查询只看 active。
-  const searchStates = options.includeHistorical
+  const searchStates = includeHistorical
     ? ['active', 'superseded', 'cancelled', 'expired']
     : ['active'];
   // 锚点候选取 "查询短语的所有 2..8 字子串"，长句会产生上百个 token；
   // 实测只保留前 40 个对召回几乎无差别，但 10k 规模下能把长查询的耗时明显压下来。
   const anchorQueryTokens = anchorCandidates(query, { limit: 40 }).join(' ');
   const anchorHits = repo.searchAnchors(handle, ownerScope, anchorQueryTokens, candidateLimit, searchStates);
-  // 索引故障时降级为"只有锚点召回"，并把这个事实报告出去（计划书 §13.5：不能静默失败）。
+  // 索引故障时降级为"只有锚点召回"，并把这个事实报告出去（不能静默失败）。
   let ftsHits = [];
   let ftsDegraded = false;
+  let ftsError = null;
   try {
     ftsHits = repo.searchFts(handle, ownerScope, query, candidateLimit, searchStates);
   } catch (error) {
@@ -103,23 +92,17 @@ export function recall(handle, cfg, ownerScope, query, options = {}) {
   const anchorById = new Map(anchorHits.map((hit) => [hit.node_id, hit]));
   const lexicalById = new Map(ftsHits.map((hit) => [hit.node_id, hit]));
   const ids = [...new Set([...anchorById.keys(), ...lexicalById.keys()])];
-  const candidateCount = ids.length;
-
-  if (candidateCount === 0) {
-    return emptyResult({ intent, startedAt, candidateCount: 0, cfg, query, ftsDegraded, ftsError, budgetTokens });
-  }
-
-  const nodes = repo.getNodes(handle, ownerScope, ids);
+  const nodes = ids.length > 0 ? repo.getNodes(handle, ownerScope, ids) : [];
   const queryTokens = [...new Set(tokenize(query))];
 
   const scored = [];
   for (const node of nodes) {
-    const eligibilityState = options.includeHistorical
+    const eligibilityState = includeHistorical
       ? ['active', 'superseded', 'cancelled', 'expired'].includes(node.state)
       : node.state === 'active';
     if (!eligibilityState) continue;
     // 过期时间限定记忆：普通查询直接排除（按历史查询时保留）。
-    if (!options.includeHistorical && node.valid_until) {
+    if (!includeHistorical && node.valid_until) {
       const until = new Date(node.valid_until).getTime();
       if (Number.isFinite(until) && until < now.getTime()) continue;
     }
@@ -138,7 +121,7 @@ export function recall(handle, cfg, ownerScope, query, options = {}) {
       recencyMatch: recencyMatch(node, now),
     };
     const score = finalScore({ node, features, now, strengthCfg: cfg.strength });
-    scored.push({ node, features, score, hasLexicalHit: Boolean(lexicalById.get(node.node_id)) });
+    scored.push({ node, features, score });
   }
 
   // 覆盖率相同时，用 bm25 名次做次序（bm25 名次在单语料下仍然可靠）。
@@ -147,6 +130,101 @@ export function recall(handle, cfg, ownerScope, query, options = {}) {
     if (b.score.score !== a.score.score) return b.score.score - a.score.score;
     return (lexicalOrder.get(a.node.node_id) ?? 1e9) - (lexicalOrder.get(b.node.node_id) ?? 1e9);
   });
+
+  return { intent, qDate, scored, candidateCount: ids.length, lexicalOrder, ftsDegraded, ftsError };
+}
+
+/**
+ * 候选检索（PCE 契约的 `search()`）：**只读**，返回打分后的候选，不写统计、
+ * 不做注入预算裁剪、也不写 strength/last_recalled_at。
+ *
+ * 与 recall() 的区别：
+ *   - recall() 会按 topK/相对下限/多样性做"注入选择"，并（历史上）记录使用标记；
+ *   - search() 只回答"有哪些候选、相关度多少"，选择与预算由调用方决定。
+ *
+ * @param {object} handle
+ * @param {object} cfg
+ * @param {string} ownerScope
+ * @param {string} query
+ * @param {{ now?: Date, limit?: number, includeHistorical?: boolean, includeSensitive?: boolean }} [options]
+ */
+export function searchCandidates(handle, cfg, ownerScope, query, options = {}) {
+  const startedAt = process.hrtime.bigint();
+  const now = options.now ?? new Date();
+  const limit = Math.min(
+    Math.max(Number(options.limit) || cfg.recall.candidateLimit, 1),
+    cfg.recall.candidateLimit,
+  );
+  const collected = collectScoredCandidates(handle, cfg, ownerScope, query, {
+    now,
+    includeHistorical: options.includeHistorical === true,
+    includeSensitive: options.includeSensitive === true,
+  });
+  const candidates = collected.scored.slice(0, limit).map((item) => ({
+    node_id: item.node.node_id,
+    memory_type: item.node.memory_type,
+    tier: item.node.tier,
+    state: item.node.state,
+    confidence: Number((item.node.extraction_confidence ?? 0).toFixed(3)),
+    source_type: item.node.source_type,
+    valid_until: item.node.valid_until ?? null,
+    payload: item.node.payload ?? {},
+    summary: item.node.summary,
+    stage: item.node.stage,
+    score: Number(item.score.score.toFixed(4)),
+    relevance: Number(item.score.relevance.toFixed(4)),
+    effective_strength: Number(effectiveStrength(item.node, now, cfg.strength).toFixed(4)),
+  }));
+  const latencyMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+  return {
+    intent: collected.intent ?? 'general',
+    candidates,
+    metrics: {
+      candidates: collected.candidateCount,
+      returned: candidates.length,
+      latencyMs,
+      ftsDegraded: collected.ftsDegraded,
+    },
+    meta: {
+      candidates: collected.candidateCount,
+      returned: candidates.length,
+      latency_ms: Number(latencyMs.toFixed(2)),
+      fts_degraded: collected.ftsDegraded,
+      ...(collected.ftsDegraded ? { fts_error: collected.ftsError } : {}),
+    },
+  };
+}
+
+/**
+ * 召回。
+ * @param {object} handle
+ * @param {object} cfg
+ * @param {string} ownerScope
+ * @param {string} query - 当前问题
+ * @param {object} [options]
+ * @param {Date} [options.now]
+ * @param {number} [options.budgetTokens] - 覆盖预算
+ * @param {boolean} [options.includeHistorical] - 历史查询（允许 superseded/cancelled/expired）
+ * @returns {object} 注入载荷 + 统计
+ */
+export function recall(handle, cfg, ownerScope, query, options = {}) {
+  const startedAt = process.hrtime.bigint();
+  const now = options.now ?? new Date();
+  const budgetTokens = Number.isFinite(options.budgetTokens)
+    ? options.budgetTokens
+    : cfg.recall.maxMemoryTokens;
+  // 敏感记忆默认不进普通召回；调用方显式要求（include_sensitive）时才纳入。
+  const includeSensitive = options.includeSensitive === true;
+
+  const collected = collectScoredCandidates(handle, cfg, ownerScope, query, {
+    now,
+    includeHistorical: options.includeHistorical === true,
+    includeSensitive,
+  });
+  const { intent, qDate, scored, candidateCount, ftsDegraded, ftsError } = collected;
+  if (candidateCount === 0) {
+    return emptyResult({ intent, startedAt, candidateCount: 0, cfg, query, ftsDegraded, ftsError, budgetTokens });
+  }
 
   // 相对下限：只保留与最高分候选同量级的记忆。
   // 绝对阈值无法同时满足"弱相关不注入"和"不同话题密度下都要能召回"；
