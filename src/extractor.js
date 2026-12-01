@@ -227,6 +227,8 @@ export function extractCandidates(rawText, options = {}) {
   const base = {
     now,
     sourceRef: options.sourceRef ?? null,
+    // 多值来源（消息/会话/外部 ID）；旧的单值 sourceRef 仍保留向后兼容。
+    sourceRefs: Array.isArray(options.sourceRefs) ? options.sourceRefs : [],
     sourceType,
     sensitivity: sensitivity.sensitivity,
     // 长度/字节上限由调用方（writer / control）从配置传入，避免这里再写死一份。
@@ -350,6 +352,7 @@ function buildCandidate(input) {
     confidence: Number(input.confidence.toFixed(3)),
     sourceType: input.sourceType,
     sourceRef: input.sourceRef,
+    sourceRefs: Array.isArray(input.sourceRefs) ? input.sourceRefs : [],
     sensitivity: input.sensitivity,
     canonicalText: canonical,
     summary,

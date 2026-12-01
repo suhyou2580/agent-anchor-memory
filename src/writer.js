@@ -39,6 +39,27 @@ function contradictingStatus(oldStatus, newStatus) {
 }
 
 /**
+ * 归一化来源引用：支持 `candidate.sourceRefs`（字符串或 {id,type}）与旧的单值 `sourceRef`。
+ * 去重、去空、保持顺序。
+ */
+function normalizeSourceRefs(candidate, sourceRef) {
+  const list = [];
+  const push = (value, type) => {
+    const id = String(value ?? '').trim();
+    if (id.length === 0) return;
+    if (list.some((item) => item.id === id)) return;
+    list.push({ id, type: String(type ?? 'unknown') });
+  };
+  for (const item of candidate?.sourceRefs ?? []) {
+    if (typeof item === 'string') push(item);
+    else if (item && typeof item === 'object') push(item.id ?? item.sourceId, item.type ?? item.sourceType);
+  }
+  // 旧字段只在没有新字段时兜底，避免同一条被记两遍。
+  if (list.length === 0) push(sourceRef ?? candidate?.sourceRef);
+  return list;
+}
+
+/**
  * 写入单个候选。调用方必须已在事务中。
  * @returns {{ nodeId: string, state: string, anchors: object[], pendingConfirm: boolean, duplicateOf: string|null, superseded: string|null }}
  */
@@ -56,6 +77,7 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
     });
     return { nodeId: null, state: 'rejected', anchors: [], pendingConfirm: false, duplicateOf: null, superseded: null, reason: gate.reason };
   }
+  const sourceRefs = normalizeSourceRefs(candidate, sourceRef);
 
   // ── 置信度路由（计划书 §7.2）──
   // 不变量：agent_generated（Agent 自己的观察/推断）**永远不自动成为已确认事实**，
@@ -101,6 +123,10 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
     });
     // 去重也是"内容的一次确认"：source_version 前进，deletion_epoch 不动。
     repo.bumpScopeVersion(handle, ownerScope, { now: nowIso });
+    // 同一内容从另一个来源再次出现：来源累加，不新增节点。
+    for (const ref of sourceRefs) {
+      repo.insertNodeSource(handle, ownerScope, exact.node_id, { sourceId: ref.id, sourceType: ref.type, now: nowIso });
+    }
     return {
       nodeId: exact.node_id,
       state: exact.state,
@@ -149,6 +175,9 @@ export function writeCandidate(handle, cfg, ownerScope, candidate, { now = new D
   });
   // 每次落新节点都让 source_version 前进（PCE 据此惰性重算 L0）。
   repo.bumpScopeVersion(handle, ownerScope, { now: nowIso });
+  for (const ref of sourceRefs) {
+    repo.insertNodeSource(handle, ownerScope, nodeId, { sourceId: ref.id, sourceType: ref.type, now: nowIso });
+  }
 
   const anchors = anchorsForCandidate(candidate);
   for (const anchor of anchors) {
@@ -259,6 +288,7 @@ export function writeText(handle, cfg, ownerScope, rawText, options = {}) {
     now,
     sourceType: options.sourceType ?? 'user_explicit',
     sourceRef: options.sourceRef ?? null,
+    sourceRefs: options.sourceRefs ?? [],
     limits: cfg.extract,
   });
 

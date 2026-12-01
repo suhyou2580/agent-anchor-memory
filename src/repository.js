@@ -163,6 +163,48 @@ export function anchorsOfNode(handle, ownerScope, nodeId) {
     .all(nodeId, ownerScope);
 }
 
+// ── 来源引用（多值）──────────────────────────────────────────────────────────
+
+/** 给节点挂一条来源（同一来源重复挂为幂等）。 */
+export function insertNodeSource(handle, ownerScope, nodeId, { sourceId, sourceType = 'unknown', now } = {}) {
+  const id = String(sourceId ?? '').trim();
+  if (id.length === 0) return false;
+  const result = handle.db
+    .prepare(
+      `INSERT INTO node_sources (node_id, owner_scope, source_type, source_id, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (node_id, source_id) DO NOTHING`,
+    )
+    .run(nodeId, ownerScope, String(sourceType), id, now);
+  return Number(result.changes ?? 0) === 1;
+}
+
+export function sourcesOfNode(handle, ownerScope, nodeId) {
+  return handle.db
+    .prepare(
+      `SELECT source_id, source_type, created_at FROM node_sources
+       WHERE node_id = ? AND owner_scope = ?
+       ORDER BY created_at ASC, source_id ASC`,
+    )
+    .all(nodeId, ownerScope);
+}
+
+export function deleteSourcesOfNode(handle, ownerScope, nodeId) {
+  return Number(
+    handle.db.prepare('DELETE FROM node_sources WHERE node_id = ? AND owner_scope = ?').run(nodeId, ownerScope).changes ?? 0,
+  );
+}
+
+/** 按来源反查写入了哪些记忆（PCE 追溯用）。 */
+export function nodesBySource(handle, ownerScope, sourceId) {
+  return handle.db
+    .prepare(
+      `SELECT node_id FROM node_sources WHERE owner_scope = ? AND source_id = ? ORDER BY created_at ASC`,
+    )
+    .all(ownerScope, String(sourceId))
+    .map((row) => row.node_id);
+}
+
 export function insertEdge(handle, ownerScope, { fromNodeId, toNodeId, rel, weight = 1, now }) {
   handle.db
     .prepare(

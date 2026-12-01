@@ -133,6 +133,7 @@ export function createMemoryService(options = {}) {
           now,
           sourceType: opts.sourceType ?? 'user_explicit',
           sourceRef: opts.sourceRef ?? null,
+          sourceRefs: opts.sourceRefs ?? [],
           hash,
           allowSuppressed: opts.allowSuppressed === true,
         }));
@@ -227,6 +228,7 @@ export function createMemoryService(options = {}) {
         confidence,
         sourceType,
         sourceRef: input.sourceRef ?? null,
+        sourceRefs: Array.isArray(input.sourceRefs) ? input.sourceRefs : [],
         sensitivity: sensitivityInfo.sensitivity,
         canonicalText,
         summary,

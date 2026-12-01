@@ -43,7 +43,7 @@ test('删除闭环：正文/锚点关系/边/全文索引全部清理，且召�
     const result = service.forget({ nodeId }, { now: T1 });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(result.state, 'deleted');
-    assert.deepEqual(result.stages, ['content', 'node_anchors', 'edges', 'fts', 'forget_marker']);
+    assert.deepEqual(result.stages, ['content', 'node_anchors', 'sources', 'edges', 'fts', 'forget_marker']);
 
     const after = residue(service, nodeId);
     assert.equal(after.exists, true, '保留最小墓碑行以便验证删除完成');

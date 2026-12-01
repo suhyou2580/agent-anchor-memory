@@ -111,6 +111,7 @@ export function retryPendingPurges(handle, cfg, ownerScope, { now = new Date(), 
           updated_at: iso,
         });
         handle.db.prepare('DELETE FROM node_anchors WHERE node_id = ? AND owner_scope = ?').run(row.node_id, ownerScope);
+        repo.deleteSourcesOfNode(handle, ownerScope, row.node_id);
         handle.db
           .prepare('DELETE FROM memory_edges WHERE owner_scope = ? AND (from_node_id = ? OR to_node_id = ?)')
           .run(ownerScope, row.node_id, row.node_id);

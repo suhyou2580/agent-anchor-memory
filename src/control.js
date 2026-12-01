@@ -129,6 +129,9 @@ export function forgetMemory(handle, cfg, ownerScope, { nodeId, now = new Date()
       // 2b. 节点与锚点关系
       handle.db.prepare('DELETE FROM node_anchors WHERE node_id = ? AND owner_scope = ?').run(nodeId, ownerScope);
       stages.push('node_anchors');
+      // 2b2. 来源引用（多值）
+      repo.deleteSourcesOfNode(handle, ownerScope, nodeId);
+      stages.push('sources');
       // 2c. 关系边
       handle.db
         .prepare('DELETE FROM memory_edges WHERE owner_scope = ? AND (from_node_id = ? OR to_node_id = ?)')
@@ -398,11 +401,15 @@ export function listMemories(handle, cfg, ownerScope, filter = {}) {
   };
 }
 
-/** 单条详情（含锚点），供纠正/删除前确认目标。 */
+/** 单条详情（含锚点与来源引用），供纠正/删除前确认目标与追溯。 */
 export function getMemoryDetail(handle, ownerScope, nodeId) {
   const node = repo.getNode(handle, ownerScope, nodeId);
   if (!node) return null;
-  return { ...node, anchors: repo.anchorsOfNode(handle, ownerScope, nodeId) };
+  return {
+    ...node,
+    anchors: repo.anchorsOfNode(handle, ownerScope, nodeId),
+    sources: repo.sourcesOfNode(handle, ownerScope, nodeId),
+  };
 }
 
 export { RECALLABLE_STATES, fingerprint, normalizeText };

@@ -333,6 +333,23 @@ plug-in/anchor-memory/
 
 ## 12. 变更记录
 
+### v1.5.0（2026-12-02）
+
+**新增：来源引用多值（PCE 契约 §3.2 `source_refs`）**
+
+1. `write` / `writeStructured` 支持 `sourceRefs: string[]`（或 `{id,type}`）；旧的单值 `sourceRef`
+   仍可用，且**只在没有新字段时**兜底记一条，避免同一来源记两遍。
+2. 同一内容从不同来源再次出现时：节点去重、**来源累加**（不新增节点）。
+3. `detail()` 返回 `sources: [{source_id, source_type, created_at}]`，可按来源追溯。
+4. 仓储层新增 `nodesBySource(scope, sourceId)`：按来源反查写入了哪些记忆。
+5. 删除闭环多一个清理阶段 `sources`：forget 与 purge 重试都会删掉 `node_sources` 行
+   （memory_nodes 只留墓碑，不会触发 ON DELETE CASCADE）。
+6. 迁移 `004_node_sources.sql`：`node_sources(node_id, owner_scope, source_type, source_id, created_at)`，
+   主键 `(node_id, source_id)`，附 `(owner_scope, source_id)` 索引。
+
+**测试**：174 个用例全绿（新增 `tests/integration/source-refs.test.mjs` 7 例：多值写入、
+旧单值兼容、去重时来源累加、来源去重、删除清来源、跨 scope 隔离、按来源反查）。
+
 ### v1.4.0（2026-12-02）
 
 **新增接口（PCE 契约 §3.2 / §3.3 / §3.4）**
